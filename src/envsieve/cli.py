@@ -9,33 +9,35 @@ from typing import Sequence
 
 from envsieve import __version__
 from envsieve.dotenv import lint_env_file, sync_env_example
-from envsieve.scanner import format_scan_sarif, scan_path
+from envsieve.scanner import format_scan_sarif, install_pre_commit_hook, scan_path
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="envsieve",
-        description="Zero-dependency .env linter, .env.example syncer, and local secret scanner.",
+        description="Zero-dependency .env linter, .env.example syncer, git pre-commit hook, and local secret scanner.",
     )
     parser.add_argument("--version", action="version", version=f"envsieve {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    # lint
     p_lint = sub.add_parser("lint", help="Lint one or more .env files.")
     p_lint.add_argument("files", nargs="*", default=[".env"], help="Path(s) to .env files (default: .env).")
     p_lint.add_argument("--format", choices=("text", "json"), default="text")
 
-    # sync
     p_sync = sub.add_parser("sync", help="Check or sync .env.example against .env (without values).")
     p_sync.add_argument("--env", default=".env", help="Source .env path (default: .env).")
     p_sync.add_argument("--example", default=".env.example", help="Target .env.example path (default: .env.example).")
     p_sync.add_argument("--write", action="store_true", help="Write a secret-free .env.example from .env.")
     p_sync.add_argument("--format", choices=("text", "json"), default="text")
 
-    # scan
-    p_scan = sub.add_parser("scan", help="Scan a directory or file for leaked secrets.")
+    p_scan = sub.add_parser("scan", help="Scan a directory, file, or git-staged files for leaked secrets.")
     p_scan.add_argument("path", nargs="?", default=".", help="Path to scan (default: .).")
+    p_scan.add_argument("--staged", action="store_true", help="Scan only git-staged files (fast pre-commit mode).")
     p_scan.add_argument("--format", choices=("text", "json", "sarif"), default="text")
+
+    p_hook = sub.add_parser("install-hook", help="Install a local git pre-commit hook for envsieve scan --staged.")
+    p_hook.add_argument("repo", nargs="?", default=".", help="Git repository root (default: .).")
+    p_hook.add_argument("--force", action="store_true", help="Overwrite an existing pre-commit hook.")
 
     return parser
 
@@ -81,8 +83,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "scan":
         try:
-            findings = scan_path(args.path)
-        except FileNotFoundError as exc:
+            findings = scan_path(args.path, staged_only=args.staged)
+        except (FileNotFoundError, ValueError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 2
 
@@ -98,5 +100,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                     print(f"ERROR   {f.rule_id} {f.file_path}:{f.line} — {f.kind} ({f.masked_match})")
                 print(f"\nFound {len(findings)} potential secret(s).")
         return 1 if findings else 0
+
+    if args.command == "install-hook":
+        try:
+            dest = install_pre_commit_hook(args.repo, force=args.force)
+        except (FileNotFoundError, FileExistsError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        print(f"Installed pre-commit hook at {dest}")
+        return 0
 
     return 2

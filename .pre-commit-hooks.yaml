@@ -1,0 +1,6 @@
+- id: envsieve-scan
+  name: envsieve secret scan
+  description: Scan staged files for accidentally committed secrets (zero dependencies).
+  entry: envsieve scan --staged
+  language: python
+  pass_filenames: false

@@ -1,63 +1,48 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="envsieve logo" width="96" height="96">
+</p>
+
 # envsieve
 
-> Zero-dependency `.env` linter, `.env.example` drift syncer, and local secret leak scanner CLI.
+> Zero-dependency `.env` linter, `.env.example` drift syncer, git pre-commit hook, and local secret leak scanner CLI.
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Dependencies: None](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](#installation)
 
-**envsieve** keeps environment configuration clean and prevents accidental secret leaks in one lightweight, zero-dependency Python CLI.
+**envsieve** keeps `.env` files clean, keeps `.env.example` in sync without leaking values, and blocks accidental secret commits locally or in CI—using only the Python 3.10+ standard library.
+
+> **Secret Safety:** `envsieve` never prints raw matched secret values in text, JSON, or SARIF output—every finding is masked (`abcd...wxyz`).
 
 ## Features
 
-- **`envsieve lint`**: Validates `.env` syntax, duplicate keys, `UPPER_SNAKE_CASE` naming, spacing around `=`, unquoted values with spaces, and trailing whitespace (`ENV001`–`ENV006`).
-- **`envsieve sync`**: Detects key drift between `.env` and `.env.example`, and with `--write` generates a clean, secret-free `.env.example` preserving comments and section layout.
-- **`envsieve scan`**: Recursively scans local files for leaked API keys, tokens, private keys, and database URLs with credentials (`SEC001`–`SEC010`). Masks all values in output, supports inline `# envsieve:ignore`, and exports **SARIF 2.1.0** for GitHub Code Scanning.
+- **`envsieve lint`**: Checks `.env` syntax, duplicate keys, `UPPER_SNAKE_CASE`, spaces around `=`, unquoted spaces, trailing whitespace, and unclosed quotes (`ENV001`–`ENV007`).
+- **`envsieve sync`**: Reports missing keys between `.env` and `.env.example`, and with `--write` regenerates a secret-free `.env.example` preserving comments.
+- **`envsieve scan [--staged]`**: Scans directories or git-staged files (`SEC001`–`SEC010`) with false-positive filtering (docs examples, placeholders, `.envsieveignore`, `# envsieve:ignore`) and **SARIF 2.1.0** export.
+- **`envsieve install-hook`**: Installs a local `.git/hooks/pre-commit` hook in one command (also includes `.pre-commit-hooks.yaml`).
 
-## Installation
+## Quick Start
 
 ```bash
 pip install .
-```
-
-Or run directly:
-
-```bash
-PYTHONPATH=src python -m envsieve --help
-```
-
-## Usage Examples
-
-### Lint `.env` files
-```bash
-envsieve lint .env .env.local
-```
-
-### Check or regenerate `.env.example` safely
-```bash
-envsieve sync --env .env --example .env.example
+envsieve lint .env
 envsieve sync --env .env --example .env.example --write
-```
-
-### Scan repository for leaked secrets (with SARIF for CI)
-```bash
-envsieve scan .
+envsieve scan --staged
+envsieve install-hook
 envsieve scan . --format sarif > envsieve.sarif
 ```
 
-### Example Scan Output
-```text
-ERROR   SEC001 config.py:1 — OpenAI API Key (sk-p...3456)
-ERROR   SEC010 config.py:3 — Database URL With Credentials (post.../app)
+## Comparison With Related Tools
 
-Found 2 potential secret(s).
-```
+| Capability | `envsieve` | `gitleaks` | `dotenv-linter` |
+|---|---|---|---|
+| Runtime | Python 3.10+ stdlib (zero deps) | Go binary | Rust binary |
+| `.env` syntax linting | Yes | No | Yes |
+| Safe `.env.example` sync | Yes | No | No |
+| Secret scanning + SARIF | Yes (workspace & staged) | Yes (deep git history) | No |
 
-## Development & Testing
-
-```bash
-PYTHONPATH=src python -m unittest discover -s tests -v
-```
+## Known Limitations
+- `envsieve scan` inspects working-tree and staged files rather than rewriting or traversing historical git commits (use `gitleaks` or `trufflehog` for full historical commit forensics).
 
 ## License
 

@@ -119,7 +119,11 @@ def lint_env_file(file_path: str | Path) -> list[LintIssue]:
                 LintIssue("ENV003", "warning", pstr, idx, f"Key '{key}' should be UPPER_SNAKE_CASE.")
             )
 
-        if val and not (
+        if (val.startswith('"') and not val.endswith('"')) or (val.startswith("'") and not val.endswith("'")):
+            issues.append(
+                LintIssue("ENV007", "error", pstr, idx, f"Unclosed quote in value for '{key}'.")
+            )
+        elif val and not (
             (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'"))
         ):
             # Ignore inline comments after value

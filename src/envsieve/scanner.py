@@ -1,9 +1,11 @@
-"""Local workspace secret leak scanner with masked reporting and SARIF 2.1.0 output."""
+"""Local workspace and git-staged secret leak scanner with FP reduction and SARIF 2.1.0 output."""
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
+import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -11,22 +13,32 @@ from typing import Any
 from envsieve import __version__
 
 SKIP_DIRS = {
-    ".git",
-    "node_modules",
-    "__pycache__",
-    ".venv",
-    "venv",
-    "dist",
-    "build",
-    ".next",
-    "target",
+    ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next", "target",
 }
 
 SKIP_EXTS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".zip", ".tar", ".gz",
-    ".exe", ".dll", ".so", ".dylib", ".pyc", ".pdf", ".mp4", ".mp3", ".glb",
-    ".lock",
+    ".exe", ".dll", ".so", ".dylib", ".pyc", ".pdf", ".mp4", ".mp3", ".glb", ".lock",
 }
+
+# Known documentation/example values that should not trigger false positives
+KNOWN_FALSE_POSITIVES = {
+    "AKIAIOSFODNN7EXAMPLE",
+    "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+}
+
+PLACEHOLDER_SUBSTRINGS = (
+    "example_key",
+    "example-key",
+    "example_token",
+    "placeholder",
+    "your_api_key",
+    "your-api-key",
+    "changeme",
+    "dummy",
+    "redacted",
+    "xxxxxxxx",
+)
 
 SCAN_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     ("SEC001", "OpenAI API Key", re.compile(r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b")),
@@ -65,13 +77,60 @@ def mask_match(text: str) -> str:
     return f"{s[:4]}...{s[-4:]}"
 
 
-def scan_path(target: str | Path, max_file_bytes: int = 1_000_000) -> list[SecretFinding]:
-    """Recursively scan a file or directory for leaked secrets."""
+def _is_likely_false_positive(matched: str) -> bool:
+    if matched in KNOWN_FALSE_POSITIVES:
+        return True
+    low = matched.lower()
+    if any(sub in low for sub in PLACEHOLDER_SUBSTRINGS):
+        return True
+    if "${" in matched or "<" in matched:
+        return True
+    return False
+
+
+def _load_ignore_patterns(root: Path) -> list[str]:
+    ig = root / ".envsieveignore"
+    if not ig.is_file():
+        return []
+    return [
+        ln.strip()
+        for ln in ig.read_text(encoding="utf-8", errors="ignore").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+
+
+def _get_staged_files(root: Path) -> list[Path]:
+    proc = subprocess.run(
+        ["git", "diff", "--cached", "--name-only", "--diff-filter=ACM", "-z"],
+        cwd=str(root),
+        capture_output=True,
+        check=True,
+    )
+    items = [x for x in proc.stdout.decode("utf-8", errors="replace").split("\x00") if x]
+    return [root / rel for rel in items if (root / rel).is_file()]
+
+
+def scan_path(
+    target: str | Path,
+    *,
+    max_file_bytes: int = 1_000_000,
+    staged_only: bool = False,
+) -> list[SecretFinding]:
+    """Recursively scan a file, directory, or git-staged files for leaked secrets."""
     root = Path(target).resolve()
     if not root.exists():
         raise FileNotFoundError(f"Scan path not found: {root}")
 
-    files = [root] if root.is_file() else sorted(root.rglob("*"))
+    ignore_pats = _load_ignore_patterns(root) if root.is_dir() else []
+
+    if staged_only:
+        try:
+            files = _get_staged_files(root if root.is_dir() else root.parent)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise ValueError(f"Could not read git staged files in {root}: {exc}") from exc
+    else:
+        files = [root] if root.is_file() else sorted(root.rglob("*"))
+
     findings: list[SecretFinding] = []
 
     for path in files:
@@ -81,6 +140,12 @@ def scan_path(target: str | Path, max_file_bytes: int = 1_000_000) -> list[Secre
             continue
         if path.suffix.lower() in SKIP_EXTS:
             continue
+
+        rel = str(path.relative_to(root)) if root.is_dir() and path.is_relative_to(root) else str(path)
+        rel_posix = rel.replace("\\", "/")
+        if any(fnmatch.fnmatch(rel_posix, pat) or fnmatch.fnmatch(path.name, pat) for pat in ignore_pats):
+            continue
+
         try:
             if path.stat().st_size > max_file_bytes:
                 continue
@@ -91,24 +156,47 @@ def scan_path(target: str | Path, max_file_bytes: int = 1_000_000) -> list[Secre
             continue
 
         text = raw.decode("utf-8", errors="replace")
-        rel = str(path.relative_to(root)) if root.is_dir() else str(path)
-
         for line_no, line in enumerate(text.splitlines(), start=1):
             if "envsieve:ignore" in line:
                 continue
             for rule_id, kind, pattern in SCAN_RULES:
                 for match in pattern.finditer(line):
+                    raw_hit = match.group(0)
+                    if _is_likely_false_positive(raw_hit):
+                        continue
                     findings.append(
                         SecretFinding(
                             rule_id=rule_id,
                             kind=kind,
                             file_path=rel,
                             line=line_no,
-                            masked_match=mask_match(match.group(0)),
+                            masked_match=mask_match(raw_hit),
                         )
                     )
 
     return findings
+
+
+def install_pre_commit_hook(repo_root: str | Path = ".", *, force: bool = False) -> Path:
+    """Install a local .git/hooks/pre-commit hook running envsieve scan --staged."""
+    root = Path(repo_root).resolve()
+    hooks_dir = root / ".git" / "hooks"
+    if not hooks_dir.is_dir():
+        raise FileNotFoundError(f"Not a git repository (missing .git/hooks): {root}")
+    hook_path = hooks_dir / "pre-commit"
+    if hook_path.exists() and not force:
+        raise FileExistsError(f"Pre-commit hook already exists at {hook_path} (pass --force to overwrite).")
+    script = (
+        "#!/bin/sh\n"
+        "# Installed by envsieve\n"
+        "python -m envsieve scan --staged\n"
+    )
+    hook_path.write_text(script, encoding="utf-8")
+    try:
+        hook_path.chmod(0o755)
+    except OSError:
+        pass
+    return hook_path
 
 
 def format_scan_sarif(findings: list[SecretFinding]) -> str:

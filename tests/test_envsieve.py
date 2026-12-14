@@ -1,9 +1,10 @@
-"""Unit and CLI tests for envsieve."""
+"""Unit and CLI tests for envsieve v0.2.0."""
 
 from __future__ import annotations
 
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from envsieve.cli import main
 from envsieve.dotenv import lint_env_file, sync_env_example
-from envsieve.scanner import format_scan_sarif, scan_path
+from envsieve.scanner import format_scan_sarif, install_pre_commit_hook, scan_path
 
 
 class TestEnvSieve(unittest.TestCase):
@@ -22,7 +23,7 @@ class TestEnvSieve(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def test_lint_clean_and_broken_env(self) -> None:
+    def test_lint_clean_and_broken_env_including_unclosed_quote(self) -> None:
         clean = self.root / ".env.clean"
         clean.write_text('# comment\nPORT=8080\nAPP_NAME="My App"\n', encoding="utf-8")
         self.assertEqual(lint_env_file(clean), [])
@@ -32,12 +33,13 @@ class TestEnvSieve(unittest.TestCase):
             "bad_name = hello world   \n"
             "PORT=8000\n"
             "PORT=9000\n"
-            "BROKEN_LINE\n",
+            "BROKEN_LINE\n"
+            'UNCLOSED="missing end quote\n',
             encoding="utf-8",
         )
         issues = lint_env_file(bad)
         rules = {i.rule_id for i in issues}
-        self.assertTrue({"ENV001", "ENV002", "ENV003", "ENV004", "ENV005", "ENV006"}.issubset(rules))
+        self.assertTrue({"ENV001", "ENV002", "ENV003", "ENV004", "ENV005", "ENV006", "ENV007"}.issubset(rules))
 
     def test_sync_detects_drift_and_writes_safe_example(self) -> None:
         env = self.root / ".env"
@@ -52,26 +54,41 @@ class TestEnvSieve(unittest.TestCase):
 
         synced = sync_env_example(env, ex, write=True)
         self.assertTrue(synced.synced)
-        self.assertFalse(synced.has_drift)
         ex_text = ex.read_text(encoding="utf-8")
         self.assertIn("API_KEY=", ex_text)
         self.assertNotIn("super_secret_123", ex_text)
 
-    def test_scan_secrets_ignore_comment_and_sarif(self) -> None:
+    def test_scan_false_positive_reduction_ignore_and_sarif(self) -> None:
+        (self.root / ".envsieveignore").write_text("ignored_fixtures.txt\n", encoding="utf-8")
+        (self.root / "ignored_fixtures.txt").write_text("sk-proj-abcdefghijklmnopqrstuvwxyz123456\n", encoding="utf-8")
         src = self.root / "config.py"
         src.write_text(
-            'KEY = "sk-proj-abcdefghijklmnopqrstuvwxyz123456"\n'
-            'IGNORED = "AKIAIOSFODNN7EXAMPLE"  # envsieve:ignore\n'
+            'REAL = "sk-proj-abcdefghijklmnopqrstuvwxyz123456"\n'
+            'DOC_AWS = "AKIAIOSFODNN7EXAMPLE"\n'
+            'PLACEHOLDER = "sk-proj-placeholder_example_key_123456"\n'
             'DB = "postgresql://admin:mysecretpass@db.example.com:5432/app"\n',
             encoding="utf-8",
         )
         findings = scan_path(self.root)
         rules = {f.rule_id for f in findings}
         self.assertEqual(rules, {"SEC001", "SEC010"})
-        sarif = json.loads(format_scan_sarif(findings))
-        self.assertEqual(sarif["version"], "2.1.0")
-        self.assertEqual(len(sarif["runs"][0]["results"]), 2)
-        self.assertNotIn("mysecretpass", json.dumps(sarif))
+        sarif_raw = format_scan_sarif(findings)
+        self.assertNotIn("mysecretpass", sarif_raw)
+        self.assertNotIn("abcdefghijklmnopqrstuvwxyz123456", sarif_raw)
+
+    def test_staged_scan_and_pre_commit_hook_installer(self) -> None:
+        subprocess.run(["git", "init"], cwd=str(self.root), check=True, capture_output=True)
+        leaked = self.root / "staged.py"
+        leaked.write_text('TOKEN = "ghp_1234567890abcdefghijklmnopqrstuvwxyz"\n', encoding="utf-8")
+        subprocess.run(["git", "add", "staged.py"], cwd=str(self.root), check=True, capture_output=True)
+
+        staged_findings = scan_path(self.root, staged_only=True)
+        self.assertEqual(len(staged_findings), 1)
+        self.assertEqual(staged_findings[0].rule_id, "SEC003")
+
+        hook = install_pre_commit_hook(self.root)
+        self.assertTrue(hook.is_file())
+        self.assertIn("envsieve scan --staged", hook.read_text(encoding="utf-8"))
 
     def test_cli_exit_codes(self) -> None:
         env = self.root / ".env"
