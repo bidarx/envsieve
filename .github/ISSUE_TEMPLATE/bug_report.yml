@@ -1,0 +1,25 @@
+name: Bug Report
+description: Report a reproducible bug or unexpected CLI/GUI behavior.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear, concise description of the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Command run and minimal sample input (please redact any secrets).
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "e.g. Python 3.12, Windows 11 / Ubuntu 24.04 / macOS 15"
+    validations:
+      required: true
