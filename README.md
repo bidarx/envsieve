@@ -10,6 +10,12 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Dependencies: None](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](#installation)
 
+<p align="center">
+  <img src="assets/demo.gif" alt="envsieve terminal demo" width="760">
+</p>
+
+**Product Site:** https://bidarx.github.io/envsieve/
+
 **envsieve** keeps `.env` files clean, keeps `.env.example` in sync without leaking values, and blocks accidental secret commits locally or in CI—using only the Python 3.10+ standard library.
 
 > **Secret Safety:** `envsieve` never prints raw matched secret values in text, JSON, or SARIF output—every finding is masked (`abcd...wxyz`).
