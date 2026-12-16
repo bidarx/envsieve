@@ -1,10 +1,10 @@
-[build-system]
+﻿[build-system]
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "envsieve"
-version = "0.2.0"
+version = "0.2.1"
 description = "Zero-dependency .env linter, .env.example syncer, git pre-commit hook, and local secret leak scanner CLI."
 readme = "README.md"
 license = {text = "MIT"}
