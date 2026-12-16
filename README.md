@@ -47,6 +47,10 @@ envsieve scan . --format sarif > envsieve.sarif
 | Safe `.env.example` sync | Yes | No | No |
 | Secret scanning + SARIF | Yes (workspace & staged) | Yes (deep git history) | No |
 
+## If a real secret is detected
+
+Revoke or rotate the exposed credential with its provider first. Removing it from the current file does not invalidate the credential or remove it from Git history. Check relevant access logs, replace the local value, and rerun the scanner. Keep actual credentials out of issue reports and `.env.example`.
+
 ## Known Limitations
 - `envsieve scan` inspects working-tree and staged files rather than rewriting or traversing historical git commits (use `gitleaks` or `trufflehog` for full historical commit forensics).
 
