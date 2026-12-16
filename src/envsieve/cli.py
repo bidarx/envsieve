@@ -63,7 +63,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "sync":
         try:
             rep = sync_env_example(args.env, args.example, write=args.write)
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, ValueError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 2
 

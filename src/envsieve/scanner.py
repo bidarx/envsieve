@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
 import subprocess
 from dataclasses import asdict, dataclass
@@ -12,20 +13,26 @@ from typing import Any
 
 from envsieve import __version__
 
-SKIP_DIRS = {
-    ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next", "target",
-}
+SKIP_DIRS = frozenset(
+    {
+        ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next", "target",
+    }
+)
 
-SKIP_EXTS = {
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".zip", ".tar", ".gz",
-    ".exe", ".dll", ".so", ".dylib", ".pyc", ".pdf", ".mp4", ".mp3", ".glb", ".lock",
-}
+SKIP_EXTS = frozenset(
+    {
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".zip", ".tar", ".gz",
+        ".exe", ".dll", ".so", ".dylib", ".pyc", ".pdf", ".mp4", ".mp3", ".glb", ".lock",
+    }
+)
 
 # Known documentation/example values that should not trigger false positives
-KNOWN_FALSE_POSITIVES = {
-    "AKIAIOSFODNN7EXAMPLE",
-    "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-}
+KNOWN_FALSE_POSITIVES = frozenset(
+    {
+        "AKIAIOSFODNN7EXAMPLE",
+        "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    }
+)
 
 PLACEHOLDER_SUBSTRINGS = (
     "example_key",
@@ -99,15 +106,66 @@ def _load_ignore_patterns(root: Path) -> list[str]:
     ]
 
 
-def _get_staged_files(root: Path) -> list[Path]:
+def _get_staged_blobs(root: Path, max_file_bytes: int) -> list[tuple[str, bytes]]:
+    """Read staged file contents directly from the Git index (not the working tree)."""
     proc = subprocess.run(
         ["git", "diff", "--cached", "--name-only", "--diff-filter=ACM", "-z"],
         cwd=str(root),
         capture_output=True,
         check=True,
     )
-    items = [x for x in proc.stdout.decode("utf-8", errors="replace").split("\x00") if x]
-    return [root / rel for rel in items if (root / rel).is_file()]
+    rel_paths = [x for x in proc.stdout.decode("utf-8", errors="replace").split("\x00") if x]
+    blobs: list[tuple[str, bytes]] = []
+    for rel in rel_paths:
+        blob_proc = subprocess.run(
+            ["git", "show", f":{rel}"],
+            cwd=str(root),
+            capture_output=True,
+            check=True,
+        )
+        if len(blob_proc.stdout) <= max_file_bytes:
+            blobs.append((rel, blob_proc.stdout))
+    return blobs
+
+
+def _walk_workspace(root: Path) -> list[Path]:
+    """Walk root pruning SKIP_DIRS early and skipping symlinks."""
+    files: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        cur = Path(dirpath)
+        dirnames[:] = [
+            d for d in sorted(dirnames) if d not in SKIP_DIRS and not (cur / d).is_symlink()
+        ]
+        for fname in sorted(filenames):
+            p = cur / fname
+            if not p.is_symlink():
+                files.append(p)
+    return files
+
+
+def _scan_bytes(rel: str, raw: bytes) -> list[SecretFinding]:
+    if b"\x00" in raw[:4096]:
+        return []
+    text = raw.decode("utf-8", errors="replace")
+    hits: list[SecretFinding] = []
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if "envsieve:ignore" in line:
+            continue
+        for rule_id, kind, pattern in SCAN_RULES:
+            for match in pattern.finditer(line):
+                raw_hit = match.group(0)
+                if _is_likely_false_positive(raw_hit):
+                    continue
+                hits.append(
+                    SecretFinding(
+                        rule_id=rule_id,
+                        kind=kind,
+                        file_path=rel,
+                        line=line_no,
+                        masked_match=mask_match(raw_hit),
+                    )
+                )
+    return hits
 
 
 def scan_path(
@@ -116,69 +174,50 @@ def scan_path(
     max_file_bytes: int = 1_000_000,
     staged_only: bool = False,
 ) -> list[SecretFinding]:
-    """Recursively scan a file, directory, or git-staged files for leaked secrets."""
+    """Recursively scan a file, directory, or git-staged index blobs for leaked secrets."""
     root = Path(target).resolve()
     if not root.exists():
         raise FileNotFoundError(f"Scan path not found: {root}")
 
     ignore_pats = _load_ignore_patterns(root) if root.is_dir() else []
-
-    if staged_only:
-        try:
-            files = _get_staged_files(root if root.is_dir() else root.parent)
-        except (OSError, subprocess.CalledProcessError) as exc:
-            raise ValueError(f"Could not read git staged files in {root}: {exc}") from exc
-    else:
-        files = [root] if root.is_file() else sorted(root.rglob("*"))
-
     findings: list[SecretFinding] = []
 
+    if staged_only:
+        repo_dir = root if root.is_dir() else root.parent
+        try:
+            blobs = _get_staged_blobs(repo_dir, max_file_bytes=max_file_bytes)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise ValueError(f"Could not read git staged files in {repo_dir}: {exc}") from exc
+        for rel_posix, raw in blobs:
+            p = Path(rel_posix)
+            if any(part in SKIP_DIRS for part in p.parts) or p.suffix.lower() in SKIP_EXTS:
+                continue
+            if any(fnmatch.fnmatch(rel_posix, pat) or fnmatch.fnmatch(p.name, pat) for pat in ignore_pats):
+                continue
+            findings.extend(_scan_bytes(rel_posix, raw))
+        return findings
+
+    files = [root] if root.is_file() else _walk_workspace(root)
     for path in files:
-        if not path.is_file():
-            continue
-        if any(part in SKIP_DIRS for part in path.parts):
-            continue
         if path.suffix.lower() in SKIP_EXTS:
             continue
-
         rel = str(path.relative_to(root)) if root.is_dir() and path.is_relative_to(root) else str(path)
         rel_posix = rel.replace("\\", "/")
         if any(fnmatch.fnmatch(rel_posix, pat) or fnmatch.fnmatch(path.name, pat) for pat in ignore_pats):
             continue
-
         try:
             if path.stat().st_size > max_file_bytes:
                 continue
             raw = path.read_bytes()
         except OSError:
             continue
-        if b"\x00" in raw[:4096]:
-            continue
-
-        text = raw.decode("utf-8", errors="replace")
-        for line_no, line in enumerate(text.splitlines(), start=1):
-            if "envsieve:ignore" in line:
-                continue
-            for rule_id, kind, pattern in SCAN_RULES:
-                for match in pattern.finditer(line):
-                    raw_hit = match.group(0)
-                    if _is_likely_false_positive(raw_hit):
-                        continue
-                    findings.append(
-                        SecretFinding(
-                            rule_id=rule_id,
-                            kind=kind,
-                            file_path=rel,
-                            line=line_no,
-                            masked_match=mask_match(raw_hit),
-                        )
-                    )
+        findings.extend(_scan_bytes(rel, raw))
 
     return findings
 
 
 def install_pre_commit_hook(repo_root: str | Path = ".", *, force: bool = False) -> Path:
-    """Install a local .git/hooks/pre-commit hook running envsieve scan --staged."""
+    """Install a portable local .git/hooks/pre-commit hook running envsieve scan --staged."""
     root = Path(repo_root).resolve()
     hooks_dir = root / ".git" / "hooks"
     if not hooks_dir.is_dir():
@@ -189,9 +228,15 @@ def install_pre_commit_hook(repo_root: str | Path = ".", *, force: bool = False)
     script = (
         "#!/bin/sh\n"
         "# Installed by envsieve\n"
-        "python -m envsieve scan --staged\n"
+        "if command -v envsieve >/dev/null 2>&1; then\n"
+        "  exec envsieve scan --staged\n"
+        "elif command -v python3 >/dev/null 2>&1; then\n"
+        "  exec python3 -m envsieve scan --staged\n"
+        "else\n"
+        "  exec python -m envsieve scan --staged\n"
+        "fi\n"
     )
-    hook_path.write_text(script, encoding="utf-8")
+    hook_path.write_text(script, encoding="utf-8", newline="\n")
     try:
         hook_path.chmod(0o755)
     except OSError:

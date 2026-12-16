@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import json
 import subprocess
 import tempfile
 import unittest
@@ -98,6 +97,34 @@ class TestEnvSieve(unittest.TestCase):
             code = main(["lint", str(env)])
         self.assertEqual(code, 0)
         self.assertIn("PASS", buf.getvalue())
+
+    def test_quoted_inline_comment_single_quote_and_staged_index_blob(self) -> None:
+        # Quoted value followed by inline comment must NOT falsely trigger ENV007
+        quoted_comment = self.root / ".env.qc"
+        quoted_comment.write_text('APP_NAME="My App" # production display name\n', encoding="utf-8")
+        self.assertEqual(lint_env_file(quoted_comment), [])
+
+        # Single dangling quote MUST trigger ENV007
+        dangling = self.root / ".env.dangling"
+        dangling.write_text('BAD="\n', encoding="utf-8")
+        self.assertIn("ENV007", {i.rule_id for i in lint_env_file(dangling)})
+
+        # Refuses to overwrite source .env when --env == --example
+        with self.assertRaises(ValueError):
+            sync_env_example(quoted_comment, quoted_comment, write=True)
+
+        # Staged scan reads the Git index blob, even if working tree was later cleaned!
+        repo = self.root / "staged_repo"
+        repo.mkdir()
+        subprocess.run(["git", "init"], cwd=str(repo), check=True, capture_output=True)
+        secret_file = repo / "app.py"
+        secret_file.write_text('TOKEN = "ghp_1234567890abcdefghijklmnopqrstuvwxyz"\n', encoding="utf-8")
+        subprocess.run(["git", "add", "app.py"], cwd=str(repo), check=True, capture_output=True)
+        # Clean working tree WITHOUT re-staging — secret is STILL in git index!
+        secret_file.write_text('TOKEN = ""\n', encoding="utf-8")
+        staged_hits = scan_path(repo, staged_only=True)
+        self.assertEqual(len(staged_hits), 1)
+        self.assertEqual(staged_hits[0].rule_id, "SEC003")
 
 
 if __name__ == "__main__":

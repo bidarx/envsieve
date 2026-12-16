@@ -119,14 +119,30 @@ def lint_env_file(file_path: str | Path) -> list[LintIssue]:
                 LintIssue("ENV003", "warning", pstr, idx, f"Key '{key}' should be UPPER_SNAKE_CASE.")
             )
 
-        if (val.startswith('"') and not val.endswith('"')) or (val.startswith("'") and not val.endswith("'")):
-            issues.append(
-                LintIssue("ENV007", "error", pstr, idx, f"Unclosed quote in value for '{key}'.")
-            )
-        elif val and not (
-            (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'"))
-        ):
-            # Ignore inline comments after value
+        if val.startswith(('"', "'")):
+            q = val[0]
+            # Strip trailing inline comment outside closing quote: KEY="val" # note
+            closed = False
+            escaped = False
+            for i in range(1, len(val)):
+                ch = val[i]
+                if escaped:
+                    escaped = False
+                    continue
+                if ch == "\\" and q == '"':
+                    escaped = True
+                    continue
+                if ch == q:
+                    remainder = val[i + 1 :].strip()
+                    if not remainder or remainder.startswith("#"):
+                        closed = True
+                    break
+            if not closed:
+                issues.append(
+                    LintIssue("ENV007", "error", pstr, idx, f"Unclosed quote in value for '{key}'.")
+                )
+        elif val:
+            # Ignore inline comments after unquoted value
             uncommented = val.split(" #", 1)[0].strip()
             if " " in uncommented:
                 issues.append(
@@ -186,6 +202,8 @@ def sync_env_example(
     )
 
     if write:
+        if ep.resolve() == ex.resolve():
+            raise ValueError("Refusing to overwrite source .env file with empty template.")
         ex.write_text(render_safe_example(ep), encoding="utf-8")
         report.synced = True
         report.missing_in_example = []
