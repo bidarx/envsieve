@@ -65,8 +65,8 @@ def parse_env_keys(path: Path) -> list[str]:
     return keys
 
 
-def lint_env_file(file_path: str | Path) -> list[LintIssue]:
-    """Lint a .env file for syntax, duplicates, naming, quoting, and whitespace."""
+def lint_env_file(file_path: str | Path, *, sort_check: bool = False) -> list[LintIssue]:
+    """Lint a .env file, optionally checking alphabetical key order within sections."""
     path = Path(file_path)
     pstr = str(path)
     if not path.is_file():
@@ -74,6 +74,7 @@ def lint_env_file(file_path: str | Path) -> list[LintIssue]:
 
     issues: list[LintIssue] = []
     seen_keys: dict[str, int] = {}
+    previous_key: str | None = None
 
     for idx, raw in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
         if raw.endswith((" ", "\t")):
@@ -81,6 +82,7 @@ def lint_env_file(file_path: str | Path) -> list[LintIssue]:
 
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
+            previous_key = None
             continue
 
         body = stripped[7:].lstrip() if stripped.startswith("export ") else stripped
@@ -100,6 +102,19 @@ def lint_env_file(file_path: str | Path) -> list[LintIssue]:
         if not VALID_KEY_CHARS_RE.match(key):
             issues.append(LintIssue("ENV001", "error", pstr, idx, f"Invalid variable name '{key}'."))
             continue
+
+        if sort_check:
+            if previous_key is not None and key.casefold() < previous_key.casefold():
+                issues.append(
+                    LintIssue(
+                        "ENV008",
+                        "warning",
+                        pstr,
+                        idx,
+                        f"Key '{key}' should come before '{previous_key}' in this section.",
+                    )
+                )
+            previous_key = key
 
         if key in seen_keys:
             issues.append(

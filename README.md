@@ -32,11 +32,16 @@
 ```bash
 pip install .
 envsieve lint .env
+envsieve lint --sort-check .env
 envsieve sync --env .env --example .env.example --write
 envsieve scan --staged
 envsieve install-hook
 envsieve scan . --format sarif > envsieve.sarif
 ```
+
+`lint --sort-check` adds an `ENV008` warning when a key belongs before the
+previous key (ignoring case). Blank lines and full-line comments start new
+sections. The check never rewrites the file, and warnings alone exit with 0.
 
 ## Comparison With Related Tools
 
