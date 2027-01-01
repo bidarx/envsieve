@@ -22,6 +22,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_lint = sub.add_parser("lint", help="Lint one or more .env files.")
     p_lint.add_argument("files", nargs="*", default=[".env"], help="Path(s) to .env files (default: .env).")
+    p_lint.add_argument(
+        "--sort-check", action="store_true", help="Warn about keys out of alphabetical order within sections."
+    )
     p_lint.add_argument("--format", choices=("text", "json"), default="text")
 
     p_sync = sub.add_parser("sync", help="Check or sync .env.example against .env (without values).")
@@ -49,7 +52,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "lint":
         all_issues = []
         for f in args.files:
-            all_issues.extend(lint_env_file(f))
+            all_issues.extend(lint_env_file(f, sort_check=args.sort_check))
         if args.format == "json":
             print(json.dumps([i.to_dict() for i in all_issues], indent=2))
         else:

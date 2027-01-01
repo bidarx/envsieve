@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import subprocess
 import tempfile
 import unittest
@@ -39,6 +40,33 @@ class TestEnvSieve(unittest.TestCase):
         issues = lint_env_file(bad)
         rules = {i.rule_id for i in issues}
         self.assertTrue({"ENV001", "ENV002", "ENV003", "ENV004", "ENV005", "ENV006", "ENV007"}.issubset(rules))
+
+    def test_sort_check_is_opt_in_and_resets_between_sections(self) -> None:
+        env = self.root / ".env"
+        env.write_text(
+            "PORT=8080 # local\nexport APP_NAME=demo\nURL=localhost\n"
+            "\nDB_NAME=demo\nDB_PORT=5432\n"
+            "# Cache\nCACHE_PORT=11211\nCACHE_HOST=localhost\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(lint_env_file(env), [])
+        issues = lint_env_file(env, sort_check=True)
+        self.assertEqual([(i.rule_id, i.line) for i in issues], [("ENV008", 2), ("ENV008", 9)])
+        self.assertIn("APP_NAME", issues[0].message)
+        self.assertIn("PORT", issues[0].message)
+
+    def test_cli_sort_warnings_are_local_to_each_file_and_non_fatal(self) -> None:
+        first = self.root / ".env.first"
+        second = self.root / ".env.second"
+        first.write_text("Z=1\n", encoding="utf-8")
+        second.write_text("B=2\nA=3\n", encoding="utf-8")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = main(["lint", "--sort-check", "--format", "json", str(first), str(second)])
+        self.assertEqual(code, 0)
+        issue, = json.loads(output.getvalue())
+        self.assertEqual((issue["rule_id"], issue["severity"]), ("ENV008", "warning"))
+        self.assertEqual((issue["file_path"], issue["line"]), (str(second), 2))
 
     def test_sync_detects_drift_and_writes_safe_example(self) -> None:
         env = self.root / ".env"
